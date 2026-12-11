@@ -1,7 +1,7 @@
 # Pygmy
 
 <p align="center">
-  <img src="pygmy.png" alt="Pygmy logo">
+  <img src="pygmy.png" alt="Pygmy logo" width="100">
 </p>
 
 Miniature, Local-only, model control harness allowing tool use for local models on very small GPUs and/or moderate RAM. Small LLMs and low power hardware are difficult to get good result from and often context is so small connecting it to an IDE immediately wipes out all context. This harness gives access to some basic tools so your lightweight LLM can be more than a chatbot. simple edits, read and create files, basic research, and email parsing via IMAP and SMTP.  
