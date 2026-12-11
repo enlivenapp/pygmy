@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Pygmy (chat)
+Comment=Chat with the local-LLM agent in this folder
+# Edit the Exec path below to match where you keep the repo, then copy this file
+# to ~/.local/share/applications/ and run:
+#   update-desktop-database ~/.local/share/applications
+Exec=/home/USER/local-agent/pygmy-gui %f
+Icon=utilities-terminal
+Terminal=false
+MimeType=inode/directory;
+Categories=Development;

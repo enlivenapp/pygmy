@@ -1,0 +1,9 @@
+# Local configuration and credentials
+config.toml
+
+# Harness state, drafts, logs, and backups
+.agent/
+
+# Python bytecode
+__pycache__/
+*.py[cod]

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# GUI front-end for Pygmy. Takes an optional folder, else opens a picker.
+# Env: PYGMY_CONFIG (path to config.toml), PYGMY_PYTHON (interpreter)
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+py=${PYGMY_PYTHON:-python3}
+config=${PYGMY_CONFIG:-$here/config.toml}
+
+exec "$py" "$here/gui.py" "$@" --config "$config"

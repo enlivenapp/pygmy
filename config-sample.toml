@@ -1,0 +1,284 @@
+# Pygmy: minimal local-LLM tool harness configuration file.
+#
+# All settings are either default disabled or require  slight or
+# significant adjustments based on your environment.
+# This harness is for extremely small LLMs, small quants, etc. There's
+# many safeguards you won't find in other harnesses that we use to
+# try to combat compressed models halucinations and fabrication.
+#
+# You *must* understand the security implications of running small
+# models with the abilites this harness gives you.  See the Security
+# section in README.md
+#
+# Startup tokens are around 200 tokens, where most IDEs/harnesses begin at 15,000+
+# multiple config files are supported. (See README.md)
+
+[llmserve]
+# "ollama"   -> native Ollama /api/chat.
+# "llamacpp" -> OpenAI-compatible /v1/chat/completions, used by llama-server.
+# For llamacpp the context is fixed when the server starts with -c.
+backend = "ollama"   # ollama|llamacpp, default ollama
+
+# Server address. For llamacpp use the base URL without /v1. The harness adds it.
+host = "http://127.0.0.1:11434"   # default http://127.0.0.1:11434
+
+# When empty this uses what the server reports. with several models reported, the chat
+# asks before the first prompt. Set a model for unattended runs.
+model = ""   # default: empty
+
+# The harness trims old history once the prompt estimate exceeds this setting.
+# With backend = "ollama" this is also sent as the request context.
+# With llamacpp the server's real window is its -c flag, and this only decides trimming.
+num_ctx = 4096   # default 4096
+
+# Max tokens per reply, thinking included. A reply that hits this stops
+# mid-sentence.
+max_reply_tokens = 512   # default 512
+
+# Reply randomness. 0.2 is near-deterministic. higher values vary more.
+temperature = 0.2   # default 0.2
+
+# Ollama only: how long the model stays loaded in memory after a reply
+# finishes, so the next prompt does not wait for a reload. Ignored by llamacpp.
+keep_alive = "30m"   # default 30m
+
+# Show the model's own reasoning, printed dim before each reply. The reasoning
+# and the reply together count against max_reply_tokens, so long reasoning can cut
+# the reply short.
+think = false   # default false
+
+# Give up on a model request after this many seconds.
+timeout_seconds = 600   # default 600
+
+# Some models print a tool request as plain text instead of using the proper
+# tool format. When true, the harness reads that text and runs the tool anyway.
+# This does not enable any extra tool.
+text_tool_fallback = true   # default true
+
+[agent]
+# File tools are confined here. Paths outside this directory are rejected, and
+# hidden paths (name starts with a dot) and the harness' own folder ask y/N
+# first, or are refused without a terminal.
+workspace = "."   # default "."
+
+# The prompt stops with an error after this many tool calls without a final
+# answer.
+max_steps = 8   # default 8
+
+# A tool call with bad arguments gets this many retries, then the prompt stops.
+max_repairs = 2   # default 2
+
+# A tool result longer than this is cut to a beginning and an end. The full
+# text is saved under state_dir, and the model can read it back with read_file.
+max_tool_chars = 1400   # default 1400
+
+# No single line in a tool result is longer than this.
+max_line_chars = 240   # default 240
+
+# grep shows at most this many matching lines.
+grep_results = 12   # default 12
+
+# The folder for scratch files, tool result copies, backups, and the request log.
+state_dir = ".agent"   # default .agent
+
+# The harness writes one line per model request to this file: token counts and speed.
+log_file = ".agent/requests.log"   # default .agent/requests.log
+
+# File tools
+[files]
+# Read numbered lines of a file in the workspace.
+read_file = false   # default false
+# Search file contents for a pattern. returns file, line number, and text.
+grep = false   # default false
+# Replace exact text in a file, or apply a unified diff.
+edit_file = false   # default false
+# Create a file, or replace one with overwrite = true.
+write_file = false   # default false
+
+# Command execution. Each command is checked against the allowed list.
+[bash]
+# Enables running commands. A command runs only when it matches the allowed
+# list below. Default false.
+enabled = false
+
+# One command with arguments. The command is split and run directly in the
+# workspace, not through a shell, so pipes, chains, and substitution do not
+# exist. An entry of one word covers every use of that command. Two words
+# pin a subcommand, like "git push".
+# comma separated in quotes: ["python3","ls", "git log"]
+allowed = []   # default empty
+
+# Commands here always ask y/N first, even with auto_allow = true.
+# always_ask beats allowed. "git" in allowed plus "git push" here lets
+# git status run under the general rule while git push always asks.
+# comma separated in quotes: ["python3","ls","git push"]
+always_ask = []   # default empty
+
+# true  -> allowed[] commands run without asking. always_ask still asks.
+# false -> every allowed[] command asks y/N first.
+auto_allow = false   # default false
+
+# Give up on a command after this many seconds.
+timeout = 60   # default 60
+
+# Without a terminal (cron), a command that would ask is refused instead.
+# Security notes: the lists cannot stop a command from reading files outside
+# the workspace. For a real boundary, run the harness under a dedicated
+# account with only needed permissions. Do not enable bash in a config that
+# also runs mail unattended with send_policy = "send": mail content could
+# then make the model run commands.
+
+
+[search]
+# Enables search.
+enabled = false   # default false
+
+# searxng    -> search_url is the base URL of a SearXNG instance with the
+#               JSON format on. Check with:
+#               curl 'http://HOST:PORT/search?q=test&format=json'
+# DuckDuckGo -> nothing else needed.
+# API        -> search_url names the service: brave | serper | serpapi,
+#               and api_key holds that service's key.
+provider = ""   # searxng | DuckDuckGo | API, default empty
+
+# For searxng: the base URL of your instance. For API: the service name,
+# one of brave, serper, or serpapi.
+search_url = ""   # default empty
+
+# Only used by the brave, serper, and serpapi services.
+api_key = ""   # default empty
+
+# Each search returns at most this many results.
+max_results = 3   # default 3
+
+[mail]
+# Enables mail. Each tool has its own switch below.
+enabled = false   # default false
+
+# Controls all outgoing mail, whichever outgoing tool is called:
+#   prompt -> REPL prompts for y/N. With no terminal, the send is refused
+#             and a note is logged instead.
+#   send   -> mail is sent immediately, with no prompt.
+#   draft  -> no mail is sent. Every send request is saved as a draft.
+# prompt and send require send_mail to be true. With send_mail false, the
+# harness refuses to start unless send_policy is "draft".
+# A prompt containing "email me" still causes new mail to be sent, even in draft or prompt.
+send_policy = "draft"   # prompt | send | draft, default draft
+
+# Enable only for new mail to a configured contact. Replies still use reply_to_uid.
+allow_new_mail = false   # default false
+
+# With true, mail that looks automated or bulk is hidden, judged by sender and
+# subject only: no-reply senders, newsletters, digests, notifications.
+# Everything else is listed and the model decides what to answer.
+actionable_only = true   # default true
+
+# read   -> mark the source message \Seen after a successful reply.
+# delete -> expunge the source message after a successful send.
+# A draft leaves the source in place and only marks it read.
+after_reply = "read"   # read | delete, default read
+
+# imap -> APPEND the draft to the account's Drafts folder, visible in the client.
+# file -> write a local .eml file to draft_dir.
+# In imap mode, draft_dir is used only if the upload fails.
+draft_target = "imap"   # imap | file, default imap
+
+# Where local .eml drafts are written, relative to the workspace.
+draft_dir = ".agent/drafts"   # default .agent/drafts
+
+# Bare hostname only. Do not include http:// or https://.
+# If mail ssh_host is set, this hostname is resolved from that SSH host.
+host = ""   # default empty
+
+# IMAP/SMTP login and the From address on drafts and sends.
+user = ""   # default empty
+
+# Credentials are kept out of this file. Choose one:
+#   password_env  -> NAME of an environment variable holding the password.
+#   password_file -> path to a one-line password file, ideally mode 600.
+password_env = ""   # default empty
+password_file = ""   # default empty
+
+# 993/465 with SSL on is the common setup.
+# For STARTTLS use 143/587, set the matching *_ssl = false, and
+# set the matching *_starttls = true.
+imap_port = 993   # 993 with SSL | 143 with STARTTLS, default 993
+smtp_port = 465   # 465 with SSL | 587 with STARTTLS, default 465
+imap_ssl = true   # default true
+smtp_ssl = true   # default true
+imap_starttls = false   # default false
+smtp_starttls = false   # default false
+
+# Leave blank if the mail server is reachable directly from this machine.
+# Otherwise the harness opens the local ports below and forwards them to the
+# remote host through this SSH host.
+ssh_host = ""   # default empty
+local_imap_port = 10993   # default 10993
+local_smtp_port = 10465   # default 10465
+
+# Seconds to wait for the mail server on each connection.
+timeout = 30   # default 30
+
+# The most characters of a message body the model sees when reading mail.
+max_body_chars = 4000   # default 4000
+
+# The only folders any mail tool may access, replies included. Every mail
+# call requires a folder from this list, and anything not on it fails.
+# The error lists the allowed folders.
+# Trash, junk, and spam are not special cases: they are simply not on this
+# list. Add names to widen, e.g. ["INBOX", "Archive"].
+# The Sent folder stays read-only even when listed here: list and read work,
+# mark and delete never do.
+allowed_folders = ["INBOX"]   # default ["INBOX"]
+
+# At most this many characters of the original message are quoted below a reply.
+quote_chars = 2000   # default 2000
+
+# The harness appends this text to every draft and send. It is not part of
+# the model's text. Set it to "" to disable it. The "\n" is a real line break.
+disclaimer = ""   # default empty
+
+# Mail tool settings.
+# List the mailbox folders on the mail server.
+mail_folders = false   # default false
+
+# List recent messages in a folder: sender, subject, date, and the UID a reply uses.
+list_mail = false   # default false
+
+# Read one message by its UID. Reading doesn't mark the email as seen.
+read_mail = false   # default false
+
+# Allows marking a message as read.
+mark_mail = false   # default false
+
+# Delete one message permanently. This cannot be undone.
+# requires list_mail = true
+delete_mail = false   # default false
+
+# Save a reply as a draft in the account's Drafts folder.
+# requires read_mail = true
+create_draft = false   # default false
+
+# Allows sending mail over SMTP. (escalations, new emails and replies)
+# requires read_mail = true for escalations and replies.
+# read_mail = false allows new emails only. EG: "email me ...."
+# Every send is copied to the account's Sent folder, always.
+send_mail = false   # default false
+
+# New mail is addressed by alias, never by a model-supplied email address.
+# The model passes to = alias. For replies, no alias is needed.
+#  me = "me@example.com"  = "email me ..." this is the address it goes to
+[mail.contacts]
+
+[escalation]
+# Escalate issues the model encounters to a real person.
+enabled = false   # default false
+
+# The trigger word. A message that starts with this word is sent to escalation_to.
+email_trigger = "escalate"   # default "escalate"
+
+# Alerts are sent here when the model cannot complete a prompt. Enabled with
+# an empty escalation_to is a startup error: set enabled = false to disable.
+# Triggered escalations and failure alerts both go to this address, and
+# require send_mail to be true.
+escalation_to = ""   # default empty
