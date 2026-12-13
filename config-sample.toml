@@ -13,6 +13,9 @@
 # Startup tokens are around 200 tokens, where most IDEs/harnesses begin at 15,000+
 # multiple config files are supported. (See README.md)
 
+# -----------------------------------------------------------------------------
+#                               LLM Server
+# -----------------------------------------------------------------------------
 [llmserve]
 # "ollama"   -> native Ollama /api/chat.
 # "llamacpp" -> OpenAI-compatible /v1/chat/completions, used by llama-server.
@@ -31,8 +34,8 @@ model = ""   # default: empty
 # With llamacpp the server's real window is its -c flag, and this only decides trimming.
 num_ctx = 4096   # default 4096
 
-# Max tokens per reply, thinking included. A reply that hits this stops
-# mid-sentence.
+# Max tokens per reply, thinking included. A reply that reaches this number
+# stops mid-sentence. # set -1 for unlimited
 max_reply_tokens = 512   # default 512
 
 # Reply randomness. 0.2 is near-deterministic. higher values vary more.
@@ -55,10 +58,14 @@ timeout_seconds = 600   # default 600
 # This does not enable any extra tool.
 text_tool_fallback = true   # default true
 
-[agent]
+# -----------------------------------------------------------------------------
+#                                 General Settings
+# -----------------------------------------------------------------------------
+[general]
 # File tools are confined here. Paths outside this directory are rejected, and
-# hidden paths (name starts with a dot) and the harness' own folder ask y/N
-# first, or are refused without a terminal.
+# hidden paths (name starts with a dot), skipped folders (.git, node_modules,
+# venv), and the harness' own folder ask y/N first, or are refused without a
+# terminal.
 workspace = "."   # default "."
 
 # The prompt stops with an error after this many tool calls without a final
@@ -66,16 +73,11 @@ workspace = "."   # default "."
 max_steps = 8   # default 8
 
 # A tool call with bad arguments gets this many retries, then the prompt stops.
+# 0 means unlimited.
 max_repairs = 2   # default 2
 
-# A tool result longer than this is cut to a beginning and an end. The full
-# text is saved under state_dir, and the model can read it back with read_file.
-max_tool_chars = 1400   # default 1400
-
-# No single line in a tool result is longer than this.
-max_line_chars = 240   # default 240
-
 # grep shows at most this many matching lines.
+# 0 means unlimited.
 grep_results = 12   # default 12
 
 # The folder for scratch files, tool result copies, backups, and the request log.
@@ -84,7 +86,9 @@ state_dir = ".agent"   # default .agent
 # The harness writes one line per model request to this file: token counts and speed.
 log_file = ".agent/requests.log"   # default .agent/requests.log
 
-# File tools
+# -----------------------------------------------------------------------------
+#                                 File Tools
+# -----------------------------------------------------------------------------
 [files]
 # Read numbered lines of a file in the workspace.
 read_file = false   # default false
@@ -95,8 +99,12 @@ edit_file = false   # default false
 # Create a file, or replace one with overwrite = true.
 write_file = false   # default false
 
-# Command execution. Each command is checked against the allowed list.
+# -----------------------------------------------------------------------------
+#                                 Bash Commands
+# -----------------------------------------------------------------------------
+# Each command is checked against the allowed list.
 [bash]
+
 # Enables running commands. A command runs only when it matches the allowed
 # list below. Default false.
 enabled = false
@@ -128,8 +136,11 @@ timeout = 60   # default 60
 # also runs mail unattended with send_policy = "send": mail content could
 # then make the model run commands.
 
-
+# -----------------------------------------------------------------------------
+#                                 Search Settings
+# -----------------------------------------------------------------------------
 [search]
+
 # Enables search.
 enabled = false   # default false
 
@@ -149,8 +160,35 @@ search_url = ""   # default empty
 api_key = ""   # default empty
 
 # Each search returns at most this many results.
+# 0 means unlimited.
 max_results = 3   # default 3
 
+# -----------------------------------------------------------------------------
+#                                 Web & URLs Settings
+# -----------------------------------------------------------------------------
+[web]
+# Enables fetch_url: read one web page as text, ending with the page's
+# links. A URL must have been seen: in the prompt, a web_search result,
+# or a fetched page's links. Up to three followed links per prompt.
+# HTML is reduced to plain text. Search does not need to be on.
+fetch_url = false   # default false
+# The AI Assistant API. When api_url is set, the token in api_key_file
+# rides every fetch under it as a bearer header. Keep the key file in the
+# same folder as the mail password, e.g. ~/.config/local-agent/api-key.
+api_url = ""   # default empty
+api_key_file = ""   # default empty
+
+# true  -> only URLs seen in the prompt, a web_search result, or a fetched
+#          page can be fetched. Set false to allow any URL.
+restrict_urls = true   # default true
+
+# How many links taken from a fetched page the model may follow per prompt.
+# 0 means unlimited.
+url_depth = 3   # default 3
+
+# -----------------------------------------------------------------------------
+#                                 Email Settings
+# -----------------------------------------------------------------------------
 [mail]
 # Enables mail. Each tool has its own switch below.
 enabled = false   # default false
@@ -232,6 +270,7 @@ max_body_chars = 4000   # default 4000
 allowed_folders = ["INBOX"]   # default ["INBOX"]
 
 # At most this many characters of the original message are quoted below a reply.
+# 0 means unlimited.
 quote_chars = 2000   # default 2000
 
 # The harness appends this text to every draft and send. It is not part of
@@ -270,6 +309,10 @@ send_mail = false   # default false
 #  me = "me@example.com"  = "email me ..." this is the address it goes to
 [mail.contacts]
 
+# -----------------------------------------------------------------------------
+#                                 Escalation Settings
+# -----------------------------------------------------------------------------
+# when the model may need human intervention, enable and set an email address.
 [escalation]
 # Escalate issues the model encounters to a real person.
 enabled = false   # default false
@@ -282,3 +325,13 @@ email_trigger = "escalate"   # default "escalate"
 # Triggered escalations and failure alerts both go to this address, and
 # require send_mail to be true.
 escalation_to = ""   # default empty
+
+# -----------------------------------------------------------------------------
+#                                 System Prompts
+# -----------------------------------------------------------------------------
+# Defines your model's assignment with this config file.
+# This is injected with other system prompts at the beginning of a session
+# and after using the /clear command.
+# use \ below for easier to read multiple lines.
+[system_prompt]
+assignment = ""   # default empty

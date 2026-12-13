@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Four small tools with strict arguments and a path sandbox."""
+"""Small tools with strict arguments and a path sandbox."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ SKIP_DIRS = {".git", ".agent", "node_modules", "__pycache__", ".venv", "venv"}
 SENT_NAMES = {"sent", "sent messages", "sent items", "inbox.sent", "inbox/sent"}
 MAX_FILE_BYTES = 2_000_000
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"']+", re.IGNORECASE)
+TRAILING_URL_CHARS = ".,;:!?)]}>\"'"
 PLACEHOLDER_RE = re.compile(
     r"(?:\[\s*(?:your|insert|name|company|email|phone|address|link|url|date|title|text|recipient|sender)\b[^\]\n]{0,60}\]"
     r"|\{\{\s*(?:your|insert|name)[^}\n]{0,60}\}\}"
@@ -59,10 +60,16 @@ class ToolError(ValueError):
 def extract_urls(text: str) -> set[str]:
     found: set[str] = set()
     for match in URL_RE.findall(text or ""):
-        cleaned = match.rstrip(".,\u003b:!?)]}>\"'").rstrip("/")
+        cleaned = match.rstrip(TRAILING_URL_CHARS).rstrip("/")
         if cleaned:
             found.add(cleaned.lower())
     return found
+
+
+def clean_url(url: str) -> str:
+    """Apply the same cleanup extract_urls uses, so a URL passed verbatim
+    matches the set it was collected into."""
+    return url.strip().rstrip(TRAILING_URL_CHARS).rstrip("/").lower()
 
 
 def _mark_mail_data(text: str) -> str:
@@ -153,13 +160,15 @@ class ToolRegistry:
         workspace: Path,
         budget: Budget,
         search_call: Callable[[str], str] | None,
-        max_line_chars: int,
         grep_results: int,
         search_results: int,
         mail_client: Any | None = None,
         draft_dir: Path | None = None,
         draft_target: str = "imap",
         verified_urls: set[str] | None = None,
+        fetch_call: Callable[[str], tuple[str, list[tuple[str, str]]]] | None = None,
+        restrict_urls: bool = True,
+        url_depth: int = 3,
         mail_mode: str = "prompt",
         contacts: dict[str, str] | None = None,
         allowed_folders: list[str] | None = None,
@@ -180,13 +189,21 @@ class ToolRegistry:
         self.protect_paths = [Path(item).resolve() for item in (protect_paths or [])]
         self.budget = budget
         self.search_call = search_call
-        self.max_line_chars = max_line_chars
         self.grep_results = grep_results
         self.search_results = search_results
         self.mail = mail_client
         self.draft_dir = draft_dir or (self.root / ".agent" / "drafts")
         self.draft_target = draft_target
         self.verified_urls = verified_urls
+        self.fetch_call = fetch_call
+        # restrict_urls off: any URL may be fetched. url_depth 0 means
+        # unlimited followed links.
+        self.restrict_urls = restrict_urls
+        self.url_depth = url_depth
+        # URLs first seen on a fetched page. Fetching one costs a follow
+        # step; the prompt and search results never do.
+        self.link_urls: set[str] = set()
+        self.fetch_depth = 0
         self.mail_mode = mail_mode
         self.contacts = {
             str(key).strip().lower(): str(value).strip()
@@ -251,6 +268,8 @@ class ToolRegistry:
         names = {name for name, on in self.file_tools.items() if on}
         if self.search_call is not None:
             names.add("web_search")
+        if self.fetch_call is not None:
+            names.add("fetch_url")
         if self.bash_enabled:
             names.add("bash")
         if self.mail is not None:
@@ -355,6 +374,20 @@ class ToolRegistry:
                             "query": {"type": "string"},
                         },
                         "required": ["query"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "fetch_url",
+                    "description": "Read one web page as text. The url must appear in the prompt or a web_search result.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string", "description": "Exact URL from the prompt or search results"},
+                        },
+                        "required": ["url"],
                     },
                 },
             },
@@ -504,6 +537,8 @@ class ToolRegistry:
                     return "overwrite must be a boolean"
             elif name == "web_search":
                 _require_str(args, "query")
+            elif name == "fetch_url":
+                _require_str(args, "url")
             elif name == "bash":
                 _require_str(args, "command")
             elif name == "list_mail":
@@ -561,15 +596,17 @@ class ToolRegistry:
         if candidate == self.root:
             return candidate
         parts = candidate.relative_to(self.root).parts
-        if any(part in SKIP_DIRS for part in parts):
+        # Hidden, skipped, and harness-owned paths behave the same:
+        # refused without approval, done when the user approves.
+        if not approved and any(part in SKIP_DIRS for part in parts):
             raise ToolError(f"path is in a skipped directory: {path}")
         if not approved and any(part.startswith(".") for part in parts):
             raise ToolError(f"path is hidden and was not approved: {path}")
         return candidate
 
     def ask_required(self, path: str) -> bool:
-        """True when the path is hidden or belongs to the harness, so the
-        Agent must get a y/N approval before executing the tool."""
+        """True when the path is hidden, skipped, or belongs to the harness,
+        so the Agent must get a y/N approval before executing the tool."""
         if not str(path or "").strip():
             return False
         try:
@@ -582,7 +619,10 @@ class ToolRegistry:
             return False
         if candidate != self.root and self.root not in candidate.parents:
             return False
-        return any(part.startswith(".") for part in candidate.relative_to(self.root).parts)
+        return any(
+            part in SKIP_DIRS or part.startswith(".")
+            for part in candidate.relative_to(self.root).parts
+        )
 
     def execute(self, name: str, args: dict[str, Any], approved: bool = False) -> str:
         error = self.validate(name, args)
@@ -600,6 +640,8 @@ class ToolRegistry:
             if name == "web_search":
                 assert self.search_call is not None
                 return self._search(args)
+            if name == "fetch_url":
+                return self._fetch(args)
             if name == "bash":
                 return self._bash(args)
             if name == "mail_folders":
@@ -637,19 +679,24 @@ class ToolRegistry:
         chosen = lines[start - 1 : end]
         width = len(str(end))
         rendered = "\n".join(
-            f"{number:>{width}} | {line[: self.max_line_chars]}"
-            for number, line in enumerate(chosen, start=start)
+            f"{number:>{width}} | {line}" for number, line in enumerate(chosen, start=start)
         )
         result = rendered or "(file is empty)"
         header = f"{args['path']} lines {start}-{end} of {len(lines)}\n"
-        return self.budget.compact_result(header + result, "read")
+        return header + result
 
     def _grep(self, args: dict[str, Any], approved: bool = False) -> str:
         pattern = re.compile(_require_str(args, "pattern"))
         target = self._resolve(args.get("path", "."), approved)
         if not target.exists():
             return f"ERROR: no such path: {target}"
-        limit = min(int(args.get("limit", self.grep_results)), 100)
+        if "limit" in args:
+            limit = min(int(args["limit"]), 100)
+        elif self.grep_results:
+            limit = min(self.grep_results, 100)
+        else:
+            # 0 means unlimited.
+            limit = 2_000_000_000
         matches: list[str] = []
         scanned = 0
         if target.is_file():
@@ -677,7 +724,7 @@ class ToolRegistry:
             for number, line in enumerate(text.splitlines(), start=1):
                 if pattern.search(line):
                     relative = path.resolve().relative_to(self.root)
-                    matches.append(f"{relative}:{number}: {line[: self.max_line_chars]}")
+                    matches.append(f"{relative}:{number}: {line}")
                     if len(matches) >= limit:
                         break
         if not matches:
@@ -738,12 +785,42 @@ class ToolRegistry:
         raw = self.search_call(_require_str(args, "query"))
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
         chosen = lines[: self.search_results]
-        result = "\n".join(line[: self.max_line_chars] for line in chosen) or "no results"
-        return self.budget.compact_result(result, "search")
+        result = "\n".join(chosen) or "no results"
+        return result
+
+    def _fetch(self, args: dict[str, Any]) -> str:
+        assert self.fetch_call is not None
+        url = _require_str(args, "url").strip()
+        seen = self.verified_urls or set()
+        cleaned = clean_url(url)
+        if self.restrict_urls and url.lower() not in seen and cleaned not in seen:
+            return (
+                "ERROR: this URL was not seen in the prompt, a web_search result, or a fetched page. "
+                "Call web_search first, or copy the exact URL given"
+            )
+        if cleaned in self.link_urls:
+            self.fetch_depth += 1
+            if self.url_depth and self.fetch_depth > self.url_depth:
+                return (
+                    f"ERROR: link-follow limit of {self.url_depth} reached. "
+                    "Answer from the pages already fetched, or search for the target page directly"
+                )
+        text, links = self.fetch_call(url)
+        found = extract_urls(text)
+        found.update(clean_url(link) for _, link in links)
+        if self.verified_urls is not None:
+            self.verified_urls.update(found)
+        self.link_urls.update(found)
+        if links:
+            listing = "\n".join(
+                f"- {label} | {link}" if label else f"- {link}" for label, link in links
+            )
+            return text + "\n\nLinks on this page:\n" + listing
+        return text
 
     def _mail_folders(self) -> str:
         assert self.mail is not None
-        return self.budget.compact_result(self.mail.folders(), "mail")
+        return self.mail.folders()
 
     def _is_sent(self, folder: str) -> bool:
         """True when the folder is the account's Sent folder. Resolved
@@ -781,7 +858,7 @@ class ToolRegistry:
             unread_only=bool(args.get("unread_only", False)),
             actionable_only=self.actionable_only,
         )
-        return self.budget.compact_result(result, "mail")
+        return result
 
     def _read_mail(self, args: dict[str, Any]) -> str:
         assert self.mail is not None
@@ -800,7 +877,7 @@ class ToolRegistry:
             and self._starts_with_trigger(result)
         ):
             return self._escalate_read(result)
-        return self.budget.compact_result(_mark_mail_data(result), "mail")
+        return _mark_mail_data(result)
 
     def _starts_with_trigger(self, text: str) -> bool:
         """True when the first word on the first body line is the trigger."""
@@ -830,9 +907,7 @@ class ToolRegistry:
                 body=body,
             )
         except (MailError, OSError) as exc:
-            return self.budget.compact_result(
-                _mark_mail_data(text) + f"\n\n[escalation failed: {exc}]", "mail"
-            )
+            return _mark_mail_data(text) + f"\n\n[escalation failed: {exc}]"
         return (
             f"OK: message escalated to {self.escalation_to}. "
             "The sender asked for a human. No reply is needed."
@@ -1048,4 +1123,4 @@ class ToolRegistry:
             text = "(no output)"
         if completed.returncode != 0:
             text = f"[exit {completed.returncode}]\n{text}"
-        return self.budget.compact_result(text, "bash")
+        return text

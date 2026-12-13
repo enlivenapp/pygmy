@@ -186,7 +186,8 @@ class MailClient:
         self.timeout = timeout
         self.max_body_chars = max_body_chars
         self.disclaimer = disclaimer
-        self.quote_chars = quote_chars
+        # 0 means unlimited.
+        self.quote_chars = quote_chars or 2_000_000_000
         self._tunnel: subprocess.Popen[bytes] | None = None
 
     def _password(self) -> str:

@@ -32,13 +32,11 @@ class Budget:
         num_ctx: int,
         num_predict: int,
         state_dir: Path,
-        max_tool_chars: int,
         log_file: Path,
     ) -> None:
         self.num_ctx = num_ctx
         self.input_cap = max(512, num_ctx - num_predict - 96)
         self.state_dir = state_dir
-        self.max_tool_chars = max_tool_chars
         self.log_file = log_file
         self.chars_per_token = 3.5
         self.last_blob_chars = 0
@@ -101,19 +99,6 @@ class Budget:
         path.write_text(text, encoding="utf-8")
         return str(path)
 
-    def compact_result(self, text: str, label: str) -> str:
-        """Keep a short head/tail in context. Put the full result on disk."""
-        text = text or ""
-        if len(text) <= self.max_tool_chars:
-            return text
-        path = self._stash(text, label)
-        keep_head = max(40, self.max_tool_chars - 220)
-        head = text[:keep_head]
-        tail = text[-160:]
-        return (
-            f"{head}\n... [truncated. Full output: {path}] ...\n{tail}"
-        )
-
     def fit(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
@@ -138,12 +123,13 @@ class Budget:
             if not any(m.get("role") == "system" and m.get("content") == note for m in messages):
                 messages.insert(1, {"role": "system", "content": note})
 
-        # Last resort: replace old tool payloads with file pointers.
+        # Last resort: replace old tool payloads with pointers to the full
+        # text, saved under state_dir so read_file can bring it back.
         for message in messages[1:]:
             if self.estimate(messages, tools) <= self.input_cap:
                 break
             if message.get("role") == "tool" and len(str(message.get("content", ""))) > 300:
-                message["content"] = (
-                    "[old tool result removed. See " + str(self.state_dir) + "]"
-                )
+                text = str(message.get("content", ""))
+                path = self._stash(text, "trimmed")
+                message["content"] = "[old tool result removed. Full text: " + path + "]"
         return messages

@@ -19,9 +19,10 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from agent import validate_config
+from agent import system_assignment, validate_config
 from budget import Budget
 from mail import MailError, build_mail, is_actionable
+from search import FetchError, fetch_page, html_to_text, page_links
 from tools import ToolRegistry, apply_unified_diff, extract_urls
 
 
@@ -37,8 +38,8 @@ def main() -> None:
         (root / "hello.txt").write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
         (root / "other.md").write_text("beta appears here\n", encoding="utf-8")
 
-        budget = Budget(4096, 512, root / ".agent", 200, root / ".agent" / "log.txt")
-        tools = ToolRegistry(root, budget, None, 240, 12, 3)
+        budget = Budget(4096, 512, root / ".agent", root / ".agent" / "log.txt")
+        tools = ToolRegistry(root, budget, None, 12, 3)
 
         check(not is_actionable("no-reply@example.com", "Your order shipped"), "automatic sender hidden")
         check(not is_actionable("rob@example.com", "Weekly newsletter"), "newsletter subject hidden")
@@ -46,12 +47,12 @@ def main() -> None:
         check(is_actionable("rob@example.com", "FYI"), "plain message is not junk, so it is listed")
 
         all_off = {"read_file": False, "grep": False, "edit_file": False, "write_file": False}
-        none_tools = ToolRegistry(root, budget, None, 240, 12, 3, file_tools=all_off)
+        none_tools = ToolRegistry(root, budget, None, 12, 3, file_tools=all_off)
         none_names = {item["function"]["name"] for item in none_tools.schemas()}
         check(not none_names & {"read_file", "grep", "edit_file", "write_file"}, "file tools hidden when every switch is off")
         check(none_tools.execute("read_file", {"path": "hello.txt"}).startswith("ERROR:"), "read_file rejected when switched off")
         read_tools = ToolRegistry(
-            root, budget, None, 240, 12, 3, file_tools={"edit_file": False, "write_file": False}
+            root, budget, None, 12, 3, file_tools={"edit_file": False, "write_file": False}
         )
         read_names = {item["function"]["name"] for item in read_tools.schemas()}
         check({"read_file", "grep"} <= read_names and "edit_file" not in read_names, "read mode exposes reads only")
@@ -103,7 +104,7 @@ def main() -> None:
         (harness_dir / "agent.py").write_text("x = 1\n", encoding="utf-8")
         (root / "elsewhere.toml").write_text("x\n", encoding="utf-8")
         guarded = ToolRegistry(
-            root, budget, None, 240, 12, 3, protect_paths=[harness_dir, root / "elsewhere.toml"]
+            root, budget, None, 12, 3, protect_paths=[harness_dir, root / "elsewhere.toml"]
         )
         check(guarded.ask_required("harness/agent.py"), "harness file classified ask")
         check(
@@ -152,9 +153,21 @@ def main() -> None:
         result = tools.execute("bogus", {})
         check(result.startswith("ERROR:"), "unknown tool rejected")
 
-        long_result = budget.compact_result("x" * 1000, "read")
-        check("truncated" in long_result and len(long_result) < 1000, "tool result compaction")
-        check(bool(list((root / ".agent").glob("*-read.txt"))), "full result stashed")
+        # fit() replaces a big tool result with a pointer and saves the full
+        # text under state_dir.
+        fat = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "u"},
+            {"role": "tool", "content": "z" * 20000},
+        ]
+        budget.input_cap = 90
+        trimmed = budget.fit(fat, [])
+        stashed = list((root / ".agent").glob("*-trimmed.txt"))
+        check(
+            bool(stashed) and "z" * 100 in stashed[0].read_text(encoding="utf-8"),
+            "fit saves the full tool result",
+        )
+        check("Full text:" in trimmed[2]["content"], "fit points at the saved file")
         budget.log_note("note check")
         check(
             "NOTE note check" in (root / ".agent" / "log.txt").read_text(),
@@ -280,7 +293,6 @@ def main() -> None:
             root,
             budget,
             None,
-            240,
             12,
             3,
             mail_client=fake,
@@ -297,7 +309,6 @@ def main() -> None:
             root,
             budget,
             None,
-            240,
             12,
             3,
             mail_client=FakeMail(),
@@ -329,7 +340,6 @@ def main() -> None:
             root,
             budget,
             None,
-            240,
             12,
             3,
             mail_client=FakeMail(),
@@ -364,7 +374,6 @@ def main() -> None:
             root,
             budget,
             None,
-            240,
             12,
             3,
             mail_client=FakeMail(),
@@ -378,16 +387,16 @@ def main() -> None:
         )
         send_names = [
             item["function"]["name"]
-            for item in ToolRegistry(root, budget, None, 240, 12, 3, mail_client=fake, mail_mode="send").schemas()
+            for item in ToolRegistry(root, budget, None, 12, 3, mail_client=fake, mail_mode="send").schemas()
         ]
         check("send_mail" in send_names and "create_draft" not in send_names, "send mode hides create_draft")
         draft_names = [
             item["function"]["name"]
-            for item in ToolRegistry(root, budget, None, 240, 12, 3, mail_client=fake, mail_mode="draft").schemas()
+            for item in ToolRegistry(root, budget, None, 12, 3, mail_client=fake, mail_mode="draft").schemas()
         ]
         check("create_draft" in draft_names and "send_mail" not in draft_names, "draft mode hides send_mail")
         disabled = ToolRegistry(
-            root, budget, None, 240, 12, 3, mail_client=fake, contacts={"x": "x@example.com"}
+            root, budget, None, 12, 3, mail_client=fake, contacts={"x": "x@example.com"}
         )
         disabled_props = disabled.schemas()[-2]["function"]["parameters"]["properties"]
         check("to" not in disabled_props and "subject" not in disabled_props, "new mail fields hidden when disabled")
@@ -410,10 +419,10 @@ def main() -> None:
         )
         check("UID 1" in mail_tools.execute("list_mail", {"folder": "inbox"}), "inbox allowed case-insensitive")
         wide = ToolRegistry(
-            root, budget, None, 240, 12, 3, mail_client=FakeMail(), allowed_folders=["INBOX", "Archive"]
+            root, budget, None, 12, 3, mail_client=FakeMail(), allowed_folders=["INBOX", "Archive"]
         )
         check("UID 1" in wide.execute("list_mail", {"folder": "Archive"}), "configured folder allowed")
-        reply_gate = ToolRegistry(root, budget, None, 240, 12, 3, mail_client=FakeMail())
+        reply_gate = ToolRegistry(root, budget, None, 12, 3, mail_client=FakeMail())
         check(
             reply_gate.execute("send_mail", {"body": "b", "reply_to_uid": "7"}).startswith(
                 "ERROR: folder must be a non-empty string"
@@ -464,7 +473,6 @@ def main() -> None:
             root,
             budget,
             lambda _query: "https://good.example/install",
-            240,
             12,
             3,
             mail_client=fake,
@@ -499,7 +507,6 @@ def main() -> None:
             root,
             budget,
             None,
-            240,
             12,
             3,
             mail_client=FakeMail(),
@@ -569,11 +576,286 @@ def main() -> None:
         else:
             check(False, "searxng without url rejected")
 
+        # fetch_url: seen URLs pass, unseen ones are refused.
+        fetch_tools = ToolRegistry(
+            root,
+            budget,
+            None,
+            12,
+            3,
+            fetch_call=lambda url: ("PAGE TEXT for " + url, []),
+            verified_urls=extract_urls("summarize https://good.example/page please"),
+        )
+        fetch_names = {item["function"]["name"] for item in fetch_tools.schemas()}
+        check("fetch_url" in fetch_names, "fetch_url listed when enabled")
+        check("fetch_url" not in {i["function"]["name"] for i in tools.schemas()}, "fetch_url hidden when disabled")
+        check(
+            "PAGE TEXT" in fetch_tools.execute("fetch_url", {"url": "https://good.example/page"}),
+            "URL from the prompt is fetched",
+        )
+        check(
+            "PAGE TEXT" in fetch_tools.execute("fetch_url", {"url": "https://GOOD.example/page."}),
+            "case and trailing punctuation still match a seen URL",
+        )
+        check(
+            fetch_tools.execute("fetch_url", {"url": "https://evil.example/x"}).startswith("ERROR:"),
+            "unseen URL refused",
+        )
+        grep_unlimited = ToolRegistry(root, budget, None, 0, 3)
+        check(
+            "beta" in grep_unlimited.execute("grep", {"pattern": "beta"}),
+            "grep_results 0 shows every match",
+        )
+
+        # fetch_url follows links: page links count as seen, three follows
+        # per prompt, and a page link is valid in a mail reply.
+        chain_pages = {
+            "https://seed.example/0": ("start\n", [("next", "https://seed.example/1")]),
+            "https://seed.example/1": ("one\n", [("more", "https://seed.example/2")]),
+            "https://seed.example/2": ("two\n", [("again", "https://seed.example/3")]),
+            "https://seed.example/3": ("three\n", [("last", "https://seed.example/4")]),
+            "https://seed.example/4": ("four\n", []),
+        }
+        chain = ToolRegistry(
+            root,
+            budget,
+            None,
+            12,
+            3,
+            fetch_call=lambda url: chain_pages[url],
+            verified_urls=extract_urls("https://seed.example/0"),
+        )
+        first = chain.execute("fetch_url", {"url": "https://seed.example/0"})
+        check(
+            "next | https://seed.example/1" in first,
+            "fetch result lists the page's links",
+        )
+        check(
+            "one\n" in chain.execute("fetch_url", {"url": "https://seed.example/1"}),
+            "first followed link fetched",
+        )
+        check(
+            "two\n" in chain.execute("fetch_url", {"url": "https://seed.example/2"}),
+            "second followed link fetched",
+        )
+        check(
+            "three\n" in chain.execute("fetch_url", {"url": "https://seed.example/3"}),
+            "third followed link fetched",
+        )
+        check(
+            chain.execute("fetch_url", {"url": "https://seed.example/4"}).startswith("ERROR:"),
+            "fourth followed link refused",
+        )
+        chain.fetch_depth = 0
+        check(
+            "four\n" in chain.execute("fetch_url", {"url": "https://seed.example/4"}),
+            "follow steps reset each prompt",
+        )
+        mail_chain = ToolRegistry(
+            root,
+            budget,
+            None,
+            12,
+            3,
+            fetch_call=lambda url: ("page\n", [("docs", "https://seen.example/x")]),
+            verified_urls=extract_urls("https://seed.example/0"),
+            mail_client=FakeMail(),
+        )
+        mail_chain.execute("fetch_url", {"url": "https://seed.example/0"})
+        check(
+            mail_chain.execute(
+                "send_mail", {"body": "see https://seen.example/x", "reply_to_uid": "7", "folder": "inbox"}
+            ).startswith("OK"),
+            "a link from a fetched page is valid in a mail reply",
+        )
+        check(
+            tools.execute("fetch_url", {"url": "https://good.example/page"}).startswith("ERROR:"),
+            "fetch_url rejected when switched off",
+        )
+
+        # A truncated tool result is saved under state_dir; the model is told
+        # to read that path back, so reads must work after the y/N approval.
+        stash = root / ".agent" / "0001-fetch.txt"
+        stash.write_text("stash header\n" + "truncated page text\n" * 50, encoding="utf-8")
+        check(
+            "truncated page text" in tools.execute("read_file", {"path": ".agent/0001-fetch.txt"}, approved=True),
+            "saved result readable with approval",
+        )
+        check(
+            "matches" in tools.execute("grep", {"pattern": "truncated", "path": ".agent/0001-fetch.txt"}, approved=True),
+            "saved result greppable with approval",
+        )
+        check(
+            tools.execute("read_file", {"path": ".agent/0001-fetch.txt"}).startswith("ERROR:"),
+            "saved result refused without approval",
+        )
+        check(
+            tools.execute(
+                "edit_file", {"path": ".agent/0001-fetch.txt", "old": "stash header", "new": "edited header"}, approved=True
+            ).startswith("OK:"),
+            "approval allows an edit in state_dir",
+        )
+        check(
+            tools.execute("write_file", {"path": ".agent/new.txt", "content": "x"}, approved=True).startswith("OK:"),
+            "approval allows a write in state_dir",
+        )
+        check(
+            tools.execute("write_file", {"path": ".agent/other.txt", "content": "x"}).startswith("ERROR:"),
+            "state_dir still blocked without approval",
+        )
+        # The same rule for a skipped folder that is not hidden: the prompt
+        # must fire, and approval must open it.
+        node_dir = root / "node_modules"
+        node_dir.mkdir(exist_ok=True)
+        (node_dir / "pkg.txt").write_text("package text", encoding="utf-8")
+        check(tools.ask_required("node_modules/pkg.txt"), "skipped folder classified ask")
+        check(
+            tools.execute("read_file", {"path": "node_modules/pkg.txt"}).startswith("ERROR:"),
+            "skipped folder blocked without approval",
+        )
+        check(
+            "package text" in tools.execute("read_file", {"path": "node_modules/pkg.txt"}, approved=True),
+            "approval opens a skipped folder",
+        )
+
+        # The assignment is the only prompt text a user writes. Empty or
+        # missing adds nothing; the procedural text comes from code.
+        check(system_assignment({}) == "", "missing assignment adds nothing")
+        check(
+            system_assignment({"system_prompt": {"assignment": ""}}) == "",
+            "empty assignment adds nothing",
+        )
+        check(
+            system_assignment({"system_prompt": {"assignment": " Triage support mail. "}})
+            == "Triage support mail.",
+            "assignment trimmed and used as written",
+        )
+        try:
+            system_assignment({"system_prompt": {"assignment": 5}})
+        except SystemExit:
+            check(True, "non-string assignment rejected")
+        else:
+            check(False, "non-string assignment rejected")
+
+        # The sample config holds only the assignment key in its
+        # system_prompt section.
+        import tomllib
+
+        sample = tomllib.loads(
+            Path(__file__).with_name("config-sample.toml").read_text(encoding="utf-8")
+        )
+        check(
+            set(sample.get("system_prompt", {})) == {"assignment"},
+            "sample [system_prompt] holds only assignment",
+        )
+
+        # Fetched HTML becomes plain text: no scripts, no tags, entities decoded.
+        noisy = (
+            "<html><head><style>.x{color:red}</style><title>Hi</title></head>"
+            "<body><p>alpha &amp; beta</p><script>alert(1)</script><p>gamma</p></body></html>"
+        )
+        text = html_to_text(noisy)
+        check("alert" not in text and "color" not in text, "script and style content removed")
+        check("alpha & beta" in text and "gamma" in text, "text kept and entities decoded")
+        try:
+            fetch_page("ftp://example.com/file")
+        except FetchError:
+            check(True, "non-http scheme refused")
+        else:
+            check(False, "non-http scheme refused")
+        try:
+            fetch_page("https://")
+        except FetchError:
+            check(True, "URL without a host refused")
+        else:
+            check(False, "URL without a host refused")
+        # restrict_urls off allows any URL; url_depth caps follows.
+        open_tools = ToolRegistry(
+            root,
+            budget,
+            None,
+            12,
+            3,
+            fetch_call=lambda url: ("OPEN BODY\n", []),
+            restrict_urls=False,
+        )
+        check(
+            "OPEN BODY" in open_tools.execute("fetch_url", {"url": "https://any.example/x"}),
+            "restrict_urls false allows unseen URLs",
+        )
+        check(
+            "OPEN BODY" in open_tools.execute("fetch_url", {"url": "https://seed.example/0"}),
+            "restrict_urls false fetches without a seen set",
+        )
+        shallow = ToolRegistry(
+            root,
+            budget,
+            None,
+            12,
+            3,
+            fetch_call=lambda url: chain_pages[url],
+            verified_urls=extract_urls("https://seed.example/0"),
+            url_depth=2,
+        )
+        check(
+            "Links on this page" in shallow.execute("fetch_url", {"url": "https://seed.example/0"}),
+            "seed fetch under url_depth works",
+        )
+        check(
+            "one\n" in shallow.execute("fetch_url", {"url": "https://seed.example/1"}),
+            "first follow under url_depth 2",
+        )
+        check(
+            "two\n" in shallow.execute("fetch_url", {"url": "https://seed.example/2"}),
+            "second follow under url_depth 2",
+        )
+        check(
+            shallow.execute("fetch_url", {"url": "https://seed.example/3"}).startswith("ERROR:"),
+            "url_depth 2 refuses the third follow",
+        )
+
+        original_open = search_mod.urllib.request.urlopen
+
+        def fake_open(request, timeout=None):
+            captured.update({name.lower(): value for name, value in request.header_items()})
+            return type(
+                "FakeResponse",
+                (),
+                {
+                    "headers": {"Content-Type": "text/html; charset=utf-8"},
+                    "read": lambda self, n: noisy.encode("utf-8"),
+                    "geturl": lambda self: "https://good.example/page",
+                    "__enter__": lambda self: self,
+                    "__exit__": lambda self, *exc: False,
+                },
+            )()
+
+        captured: dict[str, str] = {}
+        search_mod.urllib.request.urlopen = fake_open
+        try:
+            page, links = fetch_page("https://good.example/page", headers={"Authorization": "Bearer test-token"})
+        finally:
+            search_mod.urllib.request.urlopen = original_open
+        check("alpha & beta" in page and "alert" not in page, "fetch_page reduces an HTML page to text")
+        check(
+            captured.get("authorization") == "Bearer test-token",
+            "fetch_page attaches the auth header",
+        )
+
+        # A relative link resolves against the page address.
+        resolved = page_links(
+            '<a href="adext">Extension Registry</a>',
+            "https://pubvanacms.com/docs/dev/v/3.0/",
+        )
+        check(
+            resolved and resolved[0][1] == "https://pubvanacms.com/docs/dev/v/3.0/adext",
+            "relative link resolved against the page address",
+        )
+
         bash_tools = ToolRegistry(
             root,
             budget,
             None,
-            240,
             12,
             3,
             bash_config={
@@ -605,7 +887,6 @@ def main() -> None:
             root,
             budget,
             None,
-            240,
             12,
             3,
             bash_config={"enabled": True, "allowed": ["python3"]},
@@ -619,7 +900,6 @@ def main() -> None:
             root,
             budget,
             None,
-            240,
             12,
             3,
             bash_config={"enabled": True, "allowed": ["python3"], "auto_allow": True, "timeout": 1},

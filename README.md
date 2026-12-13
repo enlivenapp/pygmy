@@ -20,6 +20,9 @@ The harness can expose these tools to the model:
 ### Web Search
 - `web_search`
 
+### Fetch URL
+- `fetch_url`
+
 ### Email
 - `mail_folders`, `list_mail`, `read_mail`, `mark_mail`, `delete_mail`, `create_draft`, `send_mail`
 
@@ -152,7 +155,7 @@ The file tools return an error for hidden paths (any name starting with a dot) u
 
 `edit_file` replaces exact text. A call fails if the old text appears more than once. A unified diff is also accepted. `write_file` creates a file, or replaces one with `overwrite = true`.
 
-Tool results too large for the prompt are truncated and saved under `.agent/`. The harness ends a run after eight(default) tool turns or two(default) argument repairs. Settings are configurable in your config.toml file.
+Tool results too large for the prompt are truncated and full copy is saved under `.agent/`. The harness ends a run after eight(default) tool turns or two(default) argument repairs. Settings are configurable in your config.toml file.
 
 ### Bash
 Disabled by default. The model can run one command from an allow list. A second list (`always_ask`) requires approval every time, even with `auto_allow = true`.
@@ -175,7 +178,16 @@ max_results = 3
 - `DuckDuckGo`: no other setting. Uses the unofficial HTML endpoint, so it can break and heavy use gets throttled.
 - `API`: `search_url` names the service, one of `brave`, `serper`, `serpapi`, and `api_key` is that service's key. Results are stable but the account and quota are yours to manage.
 
-One compact `web_search` tool is exposed. URLs from results are the only ones the model may use in mail replies.
+One compact `web_search` tool is exposed. URLs from results or from the prompt are the only ones the model may use in mail replies.
+
+## Fetch
+
+```toml
+[web]
+fetch_url = true
+```
+
+`fetch_url` reads one web page and returns it as text, ending with the page's links. A URL must have been seen: in a user prompt, a `web_search` result, or a fetched page's links. Up to three links per prompt can be followed. HTML is reduced to plain text. Search does not need to be enabled.
 
 ## Bash
 
@@ -321,9 +333,9 @@ Use `/mailtest` to list folders and check credentials, host, ports, and TLS sett
 > ### Important Warning:
 > Enabling mail, file, and bash tools in the same config that runs unattended is a potentially serious security vulnerability. Malicious emails can try to make the model use files/bash. We've added safeguards, but there's no bulletproof way to stop prompt injection attempts except 1: limit your model's permissions in general, and 2: use different configuration files for different operations. 
 
-For replies, the model calls tools as allowed and writes only the reply body. The harness sets To, Subject, and the quote from the message being answered. New mail requires an alias and contact set in the config being used, the model is unable to enter address entered in chat. Links must have come from a web_search result. Every email sent is copied to the Sent folder. The harness refuses mark_mail and delete_mail in Sent. The mail password is read from a separate file or an environment variable.
+For replies, the model calls tools as allowed and writes only the reply body. The harness sets To, Subject, and the quote from the message being answered. New mail requires an alias and contact set in the config being used, the model is unable to enter address entered in chat. Links must have been seen: a web_search result, the user's prompt, or a fetched page. Every email sent is copied to the Sent folder. The harness refuses mark_mail and delete_mail in Sent. The mail password is read from a separate file or an environment variable.
 
-Incoming emails are marked as data, the email body is wrapped in instructions to not follow instructions found inside. A small model can still be talked into things, do not give it abilities you would not want a stranger to use.
+Incoming emails are marked as data, the email body is wrapped in instructions to not follow instructions found inside. The model is also told fetched page text is also considered data. Links on a fetched page can be followed, up to three per prompt. A small model can still be talked into things, do not give it abilities you would not want a stranger to use.
 
 The harness requires approval for three kinds of action:
 
